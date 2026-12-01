@@ -1,4 +1,4 @@
-// Token Radar's dashboard, radar-2. It reads window.RADAR (written beside dashboard/ by main.ts)
+// Token Radar's dashboard, radar-3. It reads window.RADAR (written beside dashboard/ by main.ts)
 // and renders the ranked board, a Top 5 spotlight, category bars, a filterable table, a
 // per-protocol detail view with the model's own inputs, verdict, risk and farm plan. No network:
 // every byte it shows is in data.js.
@@ -57,13 +57,15 @@
   }
   // The model in one function: the page recomputes a row from the snapshot figures and checks the
   // number board.json carries, so the page's code and the board's data are visibly the same arithmetic.
+  // The base is the row's own category multiple (priced from the snapshot's live protocols),
+  // never one flat number for every row.
   function impliedOf(row, model) {
     var growth = Math.min(model.growth_cap, Math.max(model.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
     var growthMult = 1 + (growth / 100) * model.growth_weight;
     var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
     var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
     var breadth = 1 + model.breadth_step * Math.min(Math.max((row.chains || []).length - 1, 0), model.breadth_cap);
-    return Math.max(1, Math.round(row.tvl_usd * model.base_multiple * growthMult * maturity * breadth));
+    return Math.max(1, Math.round(row.tvl_usd * row.category_multiple * growthMult * maturity * breadth));
   }
 
   function el(tag, attrs) {
@@ -127,17 +129,43 @@
     if (s.length < 20) s = s + " Hold the position and check the protocol's own page.";
     return s;
   }
+  function weeklyVerb(p) {
+    var c = (p.category || '').toLowerCase();
+    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return 'a supply, a borrow or a repayment';
+    if (c.indexOf('basis') >= 0) return 'a vault deposit or withdrawal';
+    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0 || c.indexOf('leveraged farm') >= 0) return 'a swap or a liquidity change';
+    if (c.indexOf('liquidity manager') >= 0) return 'a managed-pool deposit or withdrawal';
+    if (c.indexOf('bridge') >= 0) return 'a bridge transfer';
+    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return 'a stake or unstake';
+    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'one small trade or hedge';
+    if (c.indexOf('prediction') >= 0) return 'one market position';
+    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'a vault deposit or a vote';
+    if (c.indexOf('stable') >= 0) return 'a mint, deposit or redemption';
+    if (c.indexOf('rwa') >= 0) return 'a mint or a top-up of the yield asset';
+    if (c.indexOf('insurance') >= 0) return 'a cover check or renewal';
+    if (c.indexOf('chain') >= 0 || c.indexOf('payments') >= 0) return 'one app transaction on that chain';
+    if (c.indexOf('governance') >= 0) return 'one vote';
+    return 'a deposit, a borrow, a swap or a vote';
+  }
   function farmSteps(p) {
     var chain = chainOf(p);
     var capital = capitalFor(p);
     var hold = holdDaysFor(p.age_days);
+    var trend = p.change_7d;
+    var trendStep;
+    if (trend !== null && trend !== undefined && trend >= 10) trendStep = 'TVL is up ' + trend.toFixed(1) + '% in 7 days, so the farm is heating up: check the protocol\'s own page for a points or rewards program now and confirm this position counts toward it.';
+    else if (trend !== null && trend !== undefined && trend <= -10) trendStep = 'TVL fell ' + Math.abs(trend).toFixed(1) + '% in 7 days: keep the farm small until the trend turns, and check the protocol\'s own page for a points or rewards program before adding capital.';
+    else trendStep = "Before you add more capital, check the protocol's own page for a points or rewards program and confirm this position counts toward it.";
+    var safetyStep;
+    if ((p.chains || []).length <= 1) safetyStep = 'Everything sits on ' + chain + ': if that chain stalls or the protocol pauses, the whole position is affected, so unwind the position if the protocol pauses or its TVL falls for two weeks running. Never pay to claim, and never connect a wallet holding other funds.';
+    else safetyStep = 'Never pay to claim, never connect a wallet holding other funds, and unwind the position if the protocol pauses or its TVL falls for two weeks running.';
     return [
       { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
       { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + (capital >= 150 ? 8 : 4) + ' of gas', time: '15 minutes to set up' },
-      { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
+      { text: 'Make one qualifying action each week on ' + chain + ': ' + weeklyVerb(p) + '.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
       { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
-      { text: "Before you add more capital, check the protocol's own page for a points or rewards program and confirm this position counts toward it.", cost: 'no fee to check', time: '10 minutes' },
-      { text: 'Never pay to claim, never connect a wallet holding other funds, and unwind the position if the protocol pauses or its TVL falls for two weeks running.', cost: 'nothing but the exit gas', time: '10 minutes' },
+      { text: trendStep, cost: 'no fee to check', time: '10 minutes' },
+      { text: safetyStep, cost: 'nothing but the exit gas', time: '10 minutes' },
       { text: 'Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.', cost: 'nothing but the log', time: '5 minutes' }
     ].map(stepText);
   }
@@ -382,12 +410,21 @@
 
   function modelPanel() {
     var m = DATA.model;
+    var mults = (DATA.category_multiples || []).map(function (t) {
+      return el('div', null,
+        el('span', { text: t.category + ' (' + t.live_count + ' live)' }),
+        el('b', { class: 'num', text: t.multiple.toFixed(3) + 'x TVL' })
+      );
+    });
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       el('div', { class: 'formula' },
-        'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + ' + m.breadth_step + ' x min(chains - 1, ' + m.breadth_cap + ')) )'
+        'implied = round( tvl_usd x category multiple x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + ' + m.breadth_step + ' x min(chains - 1, ' + m.breadth_cap + ')) )'
       ),
+      el('h3', { text: 'What the market pays per category' }),
+      el('p', { class: 'sub', text: 'Each multiple is the median market-cap / TVL of that category\u2019s live protocols in this same snapshot (at least ' + m.min_live_for_category + ' of them, clamped to ' + m.multiple_floor + 'x–' + m.multiple_cap + 'x). A category with too few live protocols uses the whole market\u2019s median, ' + DATA.fallback_multiple.toFixed(3) + 'x.' }),
+      el('div', { class: 'equation' }, mults),
       el('ul', null,
         el('li', { text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days.' }),
         el('li', { text: 'Breadth is distribution: a protocol on more chains reaches more users for a launch, so it is worth up to 6% more. It can never outrank a large TVL gap.' }),
@@ -431,6 +468,7 @@
       el('h3', { text: 'Implied value' }),
       el('div', { class: 'equation' },
         el('div', null, el('span', { text: 'TVL' }), el('b', { class: 'num', text: fmtUsd(row.tvl_usd) })),
+        el('div', null, el('span', { text: 'Category multiple' }), el('b', { class: 'num', text: (row.category || 'Other') + ' ' + row.category_multiple.toFixed(3) + 'x TVL' + (row.category_fallback ? ' (market median)' : ' (' + row.category_live_count + ' live)') })),
         el('div', null, el('span', { text: 'Seven-day growth' }), el('b', { class: 'num', text: fmtPct(row.change_7d) })),
         el('div', null, el('span', { text: 'Age with no token' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Chains' }), el('b', { class: 'num', text: String((row.chains || []).length) })),

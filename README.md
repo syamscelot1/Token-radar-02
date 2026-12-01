@@ -13,15 +13,20 @@ farm each one. 178 rows: all 40 watchlist protocols, plus every rankable pre-tok
 protocol below the $50M floor. Live-token protocols are set aside with their market
 caps, never mixed into the ranking.
 
-## Model (radar-2)
+## Model (radar-3)
 
 ```
-implied = round( tvl_usd x 0.25
+implied = round( tvl_usd x category_multiple
   x (1 + clamp(change_7d, -60, 120) / 100 x 0.5)
   x (0.6 + min(age_days, 1095) / 1095 x 0.4)
   x (1 + 0.015 x min(chains - 1, 4)) )
 ```
 
+- **Category multiple** — what the market already pays for that kind of protocol:
+  the median market-cap / TVL of the snapshot's live protocols in the same category
+  (at least 5 of them, clamped to 0.08x–0.60x). Categories with too few live protocols
+  use the whole market's median (0.186x in this snapshot). Computed from the snapshot
+  at run time, never written in by hand.
 - **TVL** — the size of the pool a token would launch from.
 - **7-day growth** — momentum, clamped so one wild week cannot dominate.
 - **Age with no token** — how long the protocol has run without issuing one
@@ -49,7 +54,7 @@ every protocol with its model breakdown, verdict, risk and 7-step farm plan.
 ## Layout
 
 - `main.ts` — entrypoint: reads the snapshot, builds the board, writes the outputs.
-- `lib/model.ts` — the radar-2 model, farm plans, verdicts and risk notes.
+- `lib/model.ts` — the radar-3 model, farm plans, verdicts and risk notes.
 - `vendor/makefun-board.ts` — make.fun's dossier library (vendored, unmodified).
 - `dashboard/` — the static page: `index.html`, `app.css`, `app.js`.
 - `screenshots/` — 1-board, 2-detail, 3-filtered views of the dashboard.
